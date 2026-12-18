@@ -1,0 +1,72 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "09e10485_36599bb9",
+        "filename": "src/org/avium/systemui/island/domain/AviumIslandInteractor.kt",
+        "patchSetId": 1
+      },
+      "lineNbr": 2129,
+      "author": {
+        "id": 1000000
+      },
+      "writtenOn": "2026-12-18T09:42:29Z",
+      "side": 1,
+      "message": "【多媒体状态机缺陷】`mediaItems` 支持同时保存多个媒体会话，但 `activeMediaKey` / `activeMediaData` / `activeMediaController` / `mediaPausedSinceElapsedMs` / `mediaProgressPollJob` 都是单槽位字段。当会话 A 正在播放，而另一个已暂停但 `active\u003dtrue \u0026\u0026 !resumption` 的会话 B（例如因失去音频焦点刚暂停）随后触发 `onMediaDataLoaded` 时，此处会无条件将 `activeMediaKey` 与 `MediaController` 覆盖为已暂停的会话 B，导致正在播放的会话 A 的 `MediaController` 被解绑、状态栏歌词被 `updateActiveMediaLyric(null)` 清空、进度轮询降级为 5s 暂停态。建议维护 `mediaDataByKey: MutableMap\u003cString, MediaData\u003e`，非播放态更新不应抢占当前正在播放的 `activeMediaKey`。",
+      "revId": "f1517d8ad48aee43a0a612b9072447c602eed0e5",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "d895aec8_eacc98cc",
+        "filename": "src/org/avium/systemui/island/domain/AviumIslandInteractor.kt",
+        "patchSetId": 1
+      },
+      "lineNbr": 2172,
+      "author": {
+        "id": 1000000
+      },
+      "writtenOn": "2026-12-18T09:42:29Z",
+      "side": 1,
+      "message": "【残留媒体卡片永久卡死】当 `activeMediaKey \u003d\u003d key` 被移除而 `mediaItems` 中仍有其他会话（例如之前暂停的音乐 App）时，此处直接清空 `activeMediaKey`/`activeMediaData`、解绑 `MediaController` 并取消 `mediaProgressPollJob`，但未接管 `mediaItems` 中的剩余会话。结果剩余会话会变成孤儿条目：若为暂停态，60s 自动隐藏定时器永远不会运行导致灵动岛长期残留；若恢复播放，其 `MediaController`、歌词与进度回调完全失效。移除当前活跃会话后应从剩余会话中选出新的活跃会话重新绑定并维持轮询。",
+      "revId": "f1517d8ad48aee43a0a612b9072447c602eed0e5",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "a486f3ee_f83cd727",
+        "filename": "src/org/avium/systemui/island/domain/AviumIslandInteractor.kt",
+        "patchSetId": 1
+      },
+      "lineNbr": 2248,
+      "author": {
+        "id": 1000000
+      },
+      "writtenOn": "2026-12-18T09:42:29Z",
+      "side": 1,
+      "message": "【超时后 MediaController 回调泄漏与卡片异常复活】暂停满 60s 隐藏媒体卡片时，此处仅从 `mediaItems` 移除 `k` 并 `break`，既未清理 `mruOrder`，也未解绑 `activeMediaController` 或清空 `activeMediaKey`/`activeMediaData`。此后只要该会话触发一次 `onMetadataChanged` 或 `onExtrasChanged`，仍注册着的 `mediaControllerCallback` 就会调用 `refreshActiveMediaSnapshot()` 将已超时的暂停媒体重新写入 `mediaItems`，且不会重启 `mediaProgressPollJob`，导致暂停卡片复活后永久常驻。建议在 60s 超时清理时同步解绑控制器、清理 `mruOrder` 并更新状态。",
+      "revId": "f1517d8ad48aee43a0a612b9072447c602eed0e5",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "0870bbc4_296839c2",
+        "filename": "src/org/avium/systemui/island/ui/compose/IslandComponents.kt",
+        "patchSetId": 1
+      },
+      "lineNbr": 273,
+      "author": {
+        "id": 1000000
+      },
+      "writtenOn": "2026-12-18T09:42:29Z",
+      "side": 1,
+      "message": "【SystemUI 崩溃风险】`analyzeGlyphOpticalMetrics()` 在 Compose 组合阶段（`AviumDynamicIsland.kt:599, 1729`）被无条件调用，其入参来自 `largeBitmap`（`MediaMetadata.getBitmap` 或 `iconToBitmap` 直接透传的 `BitmapDrawable.bitmap`）和 `drawableToBitmapCached(smallIcon)`（同样直接透传 `BitmapDrawable.bitmap`）。当任意应用通过 `ImageDecoder` / Coil 等途径在通知图标或媒体封面中传入 `Bitmap.Config.HARDWARE` 位图时，此处未检查 `bitmap.config \u003d\u003d Bitmap.Config.HARDWARE` 且缺少 `try/catch`，`bitmap.getPixel(x, y)` 会在主线程直接抛出未捕获的 `IllegalStateException`，导致 SystemUI 反复崩溃。建议在第 252 行增加 `bitmap.config \u003d\u003d Bitmap.Config.HARDWARE` 短路返回 `GlyphOpticalMetrics.NEUTRAL`（并用 `runCatching` 兜底）。",
+      "revId": "f1517d8ad48aee43a0a612b9072447c602eed0e5",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
