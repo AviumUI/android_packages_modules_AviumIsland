@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -1169,6 +1170,7 @@ fun MusicWaveformBars(
     val renderedLevels = remember(barCount) {
         mutableStateListOf<Float>().apply { repeat(barCount) { add(0f) } }
     }
+    val hostView = LocalView.current
     val latestPlaying by rememberUpdatedState(isPlaying)
     val latestSpectrum by rememberUpdatedState(spectrumLevels)
 
@@ -1178,8 +1180,9 @@ fun MusicWaveformBars(
         var prevNanos = 0L
         while (true) {
             val nowNanos = withFrameNanos { it }
+            val refreshHz = (hostView.display?.refreshRate ?: 60f).coerceIn(30f, 240f)
             val dtSec =
-                if (prevNanos == 0L) 0.016f
+                if (prevNanos == 0L) 1f / refreshHz
                 else ((nowNanos - prevNanos) / 1_000_000_000f).coerceIn(0.001f, 0.050f)
             prevNanos = nowNanos
 
