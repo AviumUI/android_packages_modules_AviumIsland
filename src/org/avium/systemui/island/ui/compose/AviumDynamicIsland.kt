@@ -122,6 +122,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import org.avium.motion.blur.AviumBlurFocusCurve
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -189,7 +190,7 @@ private fun rememberOpticalFocusBlurPx(
         )
     val effectiveFocus = min(clamped, focusProgress)
     val clearFrac = (effectiveFocus / 0.92f).coerceIn(0f, 1f)
-    return (1f - clearFrac) * maxBlurPx
+    return AviumBlurFocusCurve.mapContentFocusBlur((1f - clearFrac) * maxBlurPx, maxBlurPx)
 }
 private val IslandCompactRim = Color(0x2BFFFFFF)
 
