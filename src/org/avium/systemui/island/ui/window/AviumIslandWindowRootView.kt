@@ -201,7 +201,9 @@ constructor(
         }
         val layerId = sc.layerId
         if (layerId > 0 && layerId != lastCaptureEnabledLayerId) {
-            SurfaceControl.Transaction().setSkipScreenshot(sc, false).apply()
+            SurfaceControl.Transaction().use { tx ->
+                tx.setSkipScreenshot(sc, false).apply()
+            }
             lastCaptureEnabledLayerId = layerId
         }
     }
@@ -579,6 +581,11 @@ constructor(
     override fun onDetachedFromWindow() {
         shadeForwardState = ShadeForwardState.IDLE
         clearCachedShadeEvents()
+        activePendingLaunchSnapshot?.let { bmp ->
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        activePendingLaunchSnapshot = null
+        launchShellView.endMorph()
         runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         viewTreeObserver.removeOnComputeInternalInsetsListener(internalInsetsListener)
         ComposeInitializer.onDetachedFromWindow(this)

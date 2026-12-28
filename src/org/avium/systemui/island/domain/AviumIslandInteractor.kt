@@ -43,6 +43,7 @@ import android.media.session.PlaybackState
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.service.notification.StatusBarNotification
 import android.util.AttributeSet
@@ -176,7 +177,25 @@ constructor(
         var colorizedBgArgb: Int = Color.TRANSPARENT,
     )
 
-    private val nativeViewCache = LruCache<String, NativeNotifViewEntry>(8)
+    private val nativeViewCache =
+        object : LruCache<String, NativeNotifViewEntry>(8) {
+            override fun entryRemoved(
+                evicted: Boolean,
+                key: String,
+                oldValue: NativeNotifViewEntry,
+                newValue: NativeNotifViewEntry?,
+            ) {
+                val view = oldValue.view
+                if (newValue?.view === view) return
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                } else {
+                    mainHandler.post {
+                        (view.parent as? ViewGroup)?.removeView(view)
+                    }
+                }
+            }
+        }
     private var notifRevisionCounter = 0L
     private val notifItems = MutableStateFlow<Map<String, IslandItem>>(emptyMap())
     private val mediaItems = MutableStateFlow<Map<String, IslandItem>>(emptyMap())
@@ -2200,6 +2219,15 @@ constructor(
         // Refresh insertion order so the latest active session stays at the tail of mediaDataByKey
         mediaDataByKey.remove(key)
         mediaDataByKey[key] = data
+        while (mediaDataByKey.size > MAX_TRACKED_MEDIA_ENTRIES) {
+            val evictKey =
+                mediaDataByKey.keys.firstOrNull { candidate ->
+                    candidate != key && candidate != activeMediaKey
+                } ?: break
+            mediaDataByKey.remove(evictKey)
+            mediaItems.value = mediaItems.value - evictKey
+            removeFromMru("media:$evictKey")
+        }
 
         // Do not allow a paused/non-playing session to steal activeMediaKey, MediaController,
         // lyrics, or polling from a different session that is currently playing.
@@ -3563,6 +3591,7 @@ constructor(
 
     companion object {
         private const val TAG = "AviumIslandInteractor"
+        private const val MAX_TRACKED_MEDIA_ENTRIES = 32
     }
 }
 

@@ -218,6 +218,7 @@ fun ExpandedNativeNotificationContent(
                 }
                 host.attachNotificationChild(nativeEntry.view)
             },
+            onRelease = { host -> host.removeAllViews() },
         )
     }
 }

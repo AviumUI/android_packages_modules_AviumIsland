@@ -1606,11 +1606,12 @@ fun SegmentedProgressBar(
     }
 }
 
+private const val MAX_DRAWABLE_BITMAP_CACHE_ENTRIES = 48
 private val drawableBitmapCache = WeakHashMap<Drawable, Pair<Int, Bitmap>>()
 
 internal fun drawableToBitmapCached(d: Drawable?, maxPx: Int): Bitmap? {
     if (d == null) return null
-    if (d is BitmapDrawable && d.bitmap != null) return d.bitmap
+    if (d is BitmapDrawable && d.bitmap != null && !d.bitmap.isRecycled) return d.bitmap
     synchronized(drawableBitmapCache) {
         drawableBitmapCache[d]?.let { (cachedMax, bmp) ->
             if (cachedMax == maxPx && !bmp.isRecycled) return bmp
@@ -1625,7 +1626,9 @@ internal fun drawableToBitmapCached(d: Drawable?, maxPx: Int): Bitmap? {
         copy.setBounds(0, 0, bmp.width, bmp.height)
         copy.draw(c)
         synchronized(drawableBitmapCache) {
-            if (drawableBitmapCache.size > 96) drawableBitmapCache.clear()
+            if (drawableBitmapCache.size >= MAX_DRAWABLE_BITMAP_CACHE_ENTRIES) {
+                drawableBitmapCache.clear()
+            }
             drawableBitmapCache[d] = maxPx to bmp
         }
         bmp
