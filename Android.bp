@@ -31,6 +31,7 @@ android_library {
         "androidx.compose.runtime_runtime",
     ],
     libs: [
+        "AviumBlurMotionCore",
         "SystemUI-core",
         "SystemUI-res",
         "PlatformComposeCore",
