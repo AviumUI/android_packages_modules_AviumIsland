@@ -44,49 +44,36 @@ import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
-import androidx.lifecycle.findViewTreeLifecycleOwner
-import com.android.compose.theme.PlatformTheme
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.platform.compositionContext
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.android.internal.R as InternalR
 import com.android.internal.policy.SystemBarUtils
-import com.android.systemui.animation.ActivityTransitionAnimator
-import com.android.systemui.animation.TransitionAnimator
-import com.android.systemui.compose.ComposeInitializer
-import com.android.systemui.dagger.SysUISingleton
-import com.android.systemui.dagger.qualifiers.Application
-import com.android.systemui.initOnBackPressedDispatcherOwner
-import com.android.systemui.res.R as SysUiR
-import com.android.systemui.scene.shared.flag.SceneContainerFlag
-import com.android.systemui.scene.ui.view.WindowRootView
-import com.android.systemui.shade.ShadeViewController
-import com.android.systemui.shade.display.domain.interactor.ShadeExpansionTargetDisplayInteractor
-import com.android.systemui.statusbar.phone.CentralSurfaces
-import dagger.Lazy
-import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.atomic.AtomicInteger
-import javax.inject.Inject
-import javax.inject.Provider
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import org.avium.systemui.island.domain.AviumIslandInteractor
 import org.avium.systemui.island.domain.IslandLaunchTransitionHost
 import org.avium.systemui.island.model.CutoutClassification
@@ -97,18 +84,49 @@ import org.avium.systemui.island.model.IslandEligibility
 import org.avium.systemui.island.model.IslandLaunchOrigin
 import org.avium.systemui.island.model.VerticalPillMode
 import org.avium.systemui.island.ui.compose.AviumDynamicIslandOverlay
+import org.avium.systemui.plugin.island.AviumIslandHostBridge
+import org.avium.systemui.plugin.island.IslandLaunchTransitionCallback
 
-@SysUISingleton
-class AviumIslandWindowRootView
-@Inject
-constructor(
-    @Application applicationContext: Context,
+class AviumIslandWindowRootView(
+    private val host: AviumIslandHostBridge,
+    private val hostContext: Context,
+    private val basePluginContext: Context,
     private val interactor: AviumIslandInteractor,
-    private val windowRootView: Provider<WindowRootView>,
-    private val centralSurfaces: Lazy<CentralSurfaces>,
-    private val shadeViewController: Lazy<ShadeViewController>,
-    private val shadeExpansionTargetDisplayInteractor: Lazy<ShadeExpansionTargetDisplayInteractor>,
-) : FrameLayout(applicationContext), IslandLaunchTransitionHost {
+) : FrameLayout(hostContext), IslandLaunchTransitionHost {
+
+    private class IslandViewTreeOwner :
+        LifecycleOwner,
+        SavedStateRegistryOwner,
+        OnBackPressedDispatcherOwner {
+
+        private val lifecycleRegistry = LifecycleRegistry(this)
+        private val savedStateRegistryController =
+            SavedStateRegistryController.create(this).apply {
+                performAttach()
+                performRestore(null)
+            }
+        override val onBackPressedDispatcher: OnBackPressedDispatcher = OnBackPressedDispatcher()
+
+        override val lifecycle: Lifecycle
+            get() = lifecycleRegistry
+
+        override val savedStateRegistry: SavedStateRegistry
+            get() = savedStateRegistryController.savedStateRegistry
+
+        fun onAttached() {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+
+        fun onDetached() {
+            if (lifecycleRegistry.currentState != Lifecycle.State.DESTROYED) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+            }
+        }
+    }
 
     private enum class ShadeForwardState {
         IDLE,
@@ -117,12 +135,7 @@ constructor(
         LOCKED_TO_ISLAND,
     }
 
-    private val touchSlop = ViewConfiguration.get(applicationContext).scaledTouchSlop.toFloat()
-    private val shadeInvocationSplitRatio: Float =
-        runCatching {
-                applicationContext.resources.getFloat(SysUiR.dimen.config_invocationGestureSplitRatio)
-            }
-            .getOrDefault(0.5f)
+    private val touchSlop = ViewConfiguration.get(hostContext).scaledTouchSlop.toFloat()
     private var shadeForwardState = ShadeForwardState.IDLE
     private var shadeDownX = 0f
     private var shadeDownY = 0f
@@ -130,14 +143,17 @@ constructor(
 
     private val currentTouchableRegion = Region()
     private var cutoutGeometryState by mutableStateOf(computeCutoutGeometry())
+    private var activePluginContext by mutableStateOf(basePluginContext)
+    private var configVersion by mutableIntStateOf(0)
+    private var viewTreeOwner: IslandViewTreeOwner? = null
     private var contentInitialized = false
     private var lastCaptureEnabledLayerId: Int = -1
-    private val launchCookieSeq = AtomicInteger(0)
     private val rootLocationOnScreen = IntArray(2)
     private val islandLocationOnScreen = IntArray(2)
 
     private val composeView =
-        ComposeView(context).apply {
+        ComposeView(hostContext).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             clipChildren = false
             clipToPadding = false
             fitsSystemWindows = false
@@ -254,12 +270,12 @@ constructor(
         }
     }
 
-    override fun createLaunchTransitionController(
+    override fun createLaunchTransitionCallback(
         origin: IslandLaunchOrigin,
         onWillAnimate: (Boolean) -> Unit,
         onAnimationStart: () -> Unit,
         onAnimationFinishedOrCancelled: () -> Unit,
-    ): ActivityTransitionAnimator.Controller? {
+    ): IslandLaunchTransitionCallback? {
         val hostRoot: ViewGroup =
             if (launchOverlayRoot.isAttachedToWindow && launchOverlayRoot.viewRootImpl != null) {
                 launchOverlayRoot
@@ -271,32 +287,15 @@ constructor(
         var pendingSnapshot: Bitmap? = captureOriginHardwareBitmap(origin)
         activePendingLaunchSnapshot?.recycle()
         activePendingLaunchSnapshot = pendingSnapshot
-        val cookie =
-            if (ActivityTransitionAnimator.shellMigrationEnabled()) {
-                ActivityTransitionAnimator.TransitionCookie(
-                    "avium_island_launch_${launchCookieSeq.incrementAndGet()}"
-                )
-            } else {
-                null
-            }
-        return object : ActivityTransitionAnimator.Controller {
-            override var transitionContainer: ViewGroup = hostRoot
+        return object : IslandLaunchTransitionCallback {
+            override fun getTransitionContainer(): ViewGroup = hostRoot
 
-            override val isLaunching: Boolean = true
+            override fun getInitialBounds(): Rect =
+                Rect(origin.leftPx, origin.topPx, origin.rightPx, origin.bottomPx)
 
-            override val isBelowAnimatingWindow: Boolean = false
+            override fun getTopCornerRadiusPx(): Float = origin.cornerRadiusPx
 
-            override val transitionCookie: ActivityTransitionAnimator.TransitionCookie? = cookie
-
-            override fun createAnimatorState(): TransitionAnimator.State =
-                TransitionAnimator.State(
-                    top = origin.topPx,
-                    bottom = origin.bottomPx,
-                    left = origin.leftPx,
-                    right = origin.rightPx,
-                    topCornerRadius = origin.cornerRadiusPx,
-                    bottomCornerRadius = origin.cornerRadiusPx,
-                )
+            override fun getBottomCornerRadiusPx(): Float = origin.cornerRadiusPx
 
             override fun onIntentStarted(willAnimate: Boolean) {
                 if (!willAnimate) {
@@ -329,13 +328,25 @@ constructor(
             }
 
             override fun onTransitionAnimationProgress(
-                state: TransitionAnimator.State,
                 progress: Float,
                 linearProgress: Float,
+                top: Int,
+                bottom: Int,
+                left: Int,
+                right: Int,
+                topCornerRadius: Float,
+                bottomCornerRadius: Float,
+                visible: Boolean,
             ) {
                 hostRoot.getLocationOnScreen(rootLocationOnScreen)
                 launchShellView.updateMorph(
-                    state = state,
+                    top = top,
+                    bottom = bottom,
+                    left = left,
+                    right = right,
+                    topCornerRadius = topCornerRadius,
+                    bottomCornerRadius = bottomCornerRadius,
+                    visible = visible,
                     linearProgress = linearProgress,
                     rootOffsetX = rootLocationOnScreen[0],
                     rootOffsetY = rootLocationOnScreen[1],
@@ -438,12 +449,18 @@ constructor(
         }
 
         fun updateMorph(
-            state: TransitionAnimator.State,
+            top: Int,
+            bottom: Int,
+            left: Int,
+            right: Int,
+            topCornerRadius: Float,
+            bottomCornerRadius: Float,
+            visible: Boolean,
             linearProgress: Float,
             rootOffsetX: Int,
             rootOffsetY: Int,
         ) {
-            if (!state.visible) {
+            if (!visible) {
                 if (visibility == VISIBLE) {
                     visibility = INVISIBLE
                 }
@@ -453,12 +470,12 @@ constructor(
                 ((1f - (linearProgress / 0.24f).coerceIn(0f, 1f)) * 46f).roundToInt().coerceIn(0, 46)
             rimDrawable.setStroke(rimStrokePx, AndroidColor.argb(rimAlpha, 255, 255, 255))
             applyBoundsAndRadii(
-                left = state.left - rootOffsetX,
-                top = state.top - rootOffsetY,
-                right = state.right - rootOffsetX,
-                bottom = state.bottom - rootOffsetY,
-                topRadius = state.topCornerRadius,
-                bottomRadius = state.bottomCornerRadius,
+                left = left - rootOffsetX,
+                top = top - rootOffsetY,
+                right = right - rootOffsetX,
+                bottom = bottom - rootOffsetY,
+                topRadius = topCornerRadius,
+                bottomRadius = bottomCornerRadius,
             )
             active = true
             if (visibility != VISIBLE) {
@@ -530,21 +547,47 @@ constructor(
         }
     }
 
+    fun disposeForPluginDestroy() {
+        shadeForwardState = ShadeForwardState.IDLE
+        clearCachedShadeEvents()
+        activePendingLaunchSnapshot?.let { bmp ->
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        activePendingLaunchSnapshot = null
+        launchShellView.endMorph()
+        runCatching { displayManager?.unregisterDisplayListener(displayListener) }
+        composeView.disposeComposition()
+        viewTreeOwner?.onDetached()
+        viewTreeOwner = null
+        setViewTreeLifecycleOwner(null)
+        setViewTreeSavedStateRegistryOwner(null)
+        setTag(androidx.activity.R.id.view_tree_on_back_pressed_dispatcher_owner, null)
+        compositionContext = null
+        contentInitialized = false
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        ComposeInitializer.onAttachedToWindow(this)
-        findViewTreeLifecycleOwner()?.let { owner ->
-            initOnBackPressedDispatcherOwner(owner.lifecycle, force = true)
-        }
+        val owner = IslandViewTreeOwner()
+        viewTreeOwner = owner
+        setViewTreeLifecycleOwner(owner)
+        setViewTreeSavedStateRegistryOwner(owner)
+        setViewTreeOnBackPressedDispatcherOwner(owner)
+        owner.onAttached()
+        compositionContext = createLifecycleAwareWindowRecomposer()
         if (!contentInitialized) {
             contentInitialized = true
             composeView.setContent {
-                PlatformTheme(isDarkTheme = true) {
-                    AviumDynamicIslandOverlay(
-                        interactor = interactor,
-                        cutoutGeometry = cutoutGeometryState,
-                        onTouchableBoundsChanged = ::updateTouchableRegion,
-                    )
+                val currentPluginCtx = activePluginContext
+                val colorScheme = remember(configVersion) { dynamicDarkColorScheme(hostContext) }
+                CompositionLocalProvider(LocalContext provides currentPluginCtx) {
+                    MaterialTheme(colorScheme = colorScheme) {
+                        AviumDynamicIslandOverlay(
+                            interactor = interactor,
+                            cutoutGeometry = cutoutGeometryState,
+                            onTouchableBoundsChanged = ::updateTouchableRegion,
+                        )
+                    }
                 }
             }
         }
@@ -588,12 +631,27 @@ constructor(
         launchShellView.endMorph()
         runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         viewTreeObserver.removeOnComputeInternalInsetsListener(internalInsetsListener)
-        ComposeInitializer.onDetachedFromWindow(this)
+        composeView.disposeComposition()
+        viewTreeOwner?.onDetached()
+        viewTreeOwner = null
+        setViewTreeLifecycleOwner(null)
+        setViewTreeSavedStateRegistryOwner(null)
+        setTag(androidx.activity.R.id.view_tree_on_back_pressed_dispatcher_owner, null)
+        compositionContext = null
+        contentInitialized = false
         super.onDetachedFromWindow()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration?) {
         super.onConfigurationChanged(newConfig)
+        if (newConfig != null) {
+            val updatedPluginCtx =
+                runCatching { basePluginContext.createConfigurationContext(newConfig) }
+                    .getOrDefault(basePluginContext)
+            activePluginContext = updatedPluginCtx
+            interactor.updatePluginContext(updatedPluginCtx)
+        }
+        configVersion++
         val updated = computeCutoutGeometry(null)
         if (updated.displayRotation != cutoutGeometryState.displayRotation ||
             updated.anchorEdge != cutoutGeometryState.anchorEdge ||
@@ -622,7 +680,7 @@ constructor(
                 !cutoutGeometryState.isVertical &&
                     !state.isExpanded &&
                     !state.isLaunchingActivity &&
-                    runCatching { centralSurfaces.get().commandQueuePanelsEnabled }.getOrDefault(true)
+                    runCatching { host.areShadePanelsEnabled() }.getOrDefault(true)
             if (canForwardToShade) {
                 shadeForwardState = ShadeForwardState.PENDING
                 shadeDownX = ev.x
@@ -690,33 +748,13 @@ constructor(
         runCatching {
             val isRtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
             val sbWidth = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-            shadeExpansionTargetDisplayInteractor.get().setExpansionIntentFromStatusBarEvent(
-                eventX = downX,
-                displayId = context.displayId,
-                statusBarWidth = sbWidth,
-                shadeInvocationSplitRatio = shadeInvocationSplitRatio,
-                isRtl = isRtl,
-            )
+            host.setShadeExpansionIntent(downX, context.displayId, sbWidth, isRtl)
         }
     }
 
     private fun dispatchMotionEventToShade(ev: MotionEvent) {
-        val copy = MotionEvent.obtain(ev)
-        try {
-            if (SceneContainerFlag.isEnabled) {
-                windowRootView.get().dispatchTouchEvent(copy)
-            } else {
-                val svc = shadeViewController.get()
-                if (copy.actionMasked == MotionEvent.ACTION_DOWN) {
-                    svc.handleExternalInterceptTouch(copy)
-                }
-                svc.handleExternalTouch(copy)
-            }
-        } catch (t: Throwable) {
-            Log.w("AviumIslandRoot", "Failed forwarding downward swipe to shade", t)
-        } finally {
-            copy.recycle()
-        }
+        runCatching { host.forwardMotionEventToShade(ev) }
+            .onFailure { t -> Log.w("AviumIslandRoot", "Failed forwarding downward swipe to shade", t) }
     }
 
     private fun clearCachedShadeEvents() {

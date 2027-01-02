@@ -90,7 +90,6 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -116,7 +115,6 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.internal.R as InternalR
-import com.android.systemui.media.remedia.ui.compose.Media
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -2046,7 +2044,7 @@ private fun AviumDynamicIslandOverlayContent(
         return
     }
 
-    val sysUiContext = LocalContext.current
+    val sysUiContext = interactor.hostContext
     val uiModeKey = sysUiContext.resources.configuration.uiMode
 
     val displaySecondary =
@@ -2062,7 +2060,8 @@ private fun AviumDynamicIslandOverlayContent(
 
     val terminalSbBounds by AviumIslandStatusBarClearance.terminalBounds.collectAsState()
     val terminalGapPx = with(density) { 10.dp.toPx() }
-    val nativeMediaHeightPx = with(density) { Media.DEFAULT_HEIGHT.roundToPx() }
+    val nativeMediaHeightPx =
+        with(density) { interactor.getExpandedMediaDefaultHeightDp().dp.roundToPx() }
     // Derived directly from live measured Clock right edge & Battery left edge (fallback 58.dp only before first StatusBar layout pass)
     val leftSafeLimitPx =
         if (terminalSbBounds.clockRightPx > 0 &&

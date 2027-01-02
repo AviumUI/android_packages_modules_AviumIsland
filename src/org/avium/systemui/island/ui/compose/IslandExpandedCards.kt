@@ -20,6 +20,7 @@ package org.avium.systemui.island.ui.compose
 
 import android.content.Context
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -33,51 +34,39 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import org.avium.systemui.island.R as IslandR
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.android.internal.logging.InstanceId
-import com.android.systemui.media.remedia.shared.flag.MediaControlsInComposeFlag
-import com.android.systemui.media.remedia.ui.compose.LocalMediaForegroundSafePadding
-import com.android.systemui.media.remedia.ui.compose.Media
-import com.android.systemui.media.remedia.ui.compose.MediaPresentationStyle
-import com.android.systemui.media.remedia.ui.compose.MediaUiBehavior
-import com.android.systemui.media.remedia.ui.viewmodel.MediaCarouselVisibility
-import com.android.systemui.media.remedia.ui.viewmodel.MediaViewModel
 import kotlin.math.abs
+import org.avium.systemui.island.R as IslandR
 import org.avium.systemui.island.domain.AviumIslandInteractor
 import org.avium.systemui.island.domain.flushTextViewPreDraw
 import org.avium.systemui.island.model.IslandChipMode
 import org.avium.systemui.island.model.IslandItem
 
 /**
- * Directly mounts SystemUI's native Android 17 Media Player ([Media] in Compose remedia mode, or
- * [MediaHost] in legacy View mode) inside the expanded island container with screen-concentric
- * rounded corners.
+ * Mounts SystemUI's native Android 17 Media Player provided by [AviumIslandHostBridge] inside
+ * the expanded island container with screen-concentric rounded corners.
  */
 @Composable
 fun ExpandedNativeMediaContent(
@@ -88,78 +77,65 @@ fun ExpandedNativeMediaContent(
     extraStartPadPx: Int = 0,
     extraEndPadPx: Int = 0,
 ) {
-    val cornerShape = RoundedCornerShape(outerCornerRadiusDp)
     val density = LocalDensity.current
     val topPadDp = with(density) { extraTopPadPx.coerceAtLeast(0).toDp() }
-    val startPadDp = with(density) { extraStartPadPx.coerceAtLeast(0).toDp() }
-    val endPadDp = with(density) { extraEndPadPx.coerceAtLeast(0).toDp() }
+    val defaultHeightDp = remember(interactor) { interactor.getExpandedMediaDefaultHeightDp().dp }
+    val mediaInstanceId = item.mediaInstanceId ?: -1
 
     Box(
         modifier =
             Modifier.fillMaxWidth()
-                .height(Media.DEFAULT_HEIGHT + topPadDp)
+                .height(defaultHeightDp + topPadDp)
     ) {
-        if (MediaControlsInComposeFlag.isEnabled) {
-            key(item.mediaInstanceId) {
-                val scopedFactory =
-                    remember(interactor.mediaViewModelFactory, item.mediaInstanceId) {
-                        object : MediaViewModel.Factory {
-                            override fun create(
-                                context: Context,
-                                carouselVisibility: MediaCarouselVisibility,
-                                showOnlySession: InstanceId?,
-                            ): MediaViewModel =
-                                interactor.mediaViewModelFactory.create(
-                                    context,
-                                    carouselVisibility,
-                                    showOnlySession ?: item.mediaInstanceId,
-                                )
-                        }
-                    }
-                CompositionLocalProvider(
-                    LocalMediaForegroundSafePadding provides
-                        PaddingValues(top = topPadDp, start = startPadDp, end = endPadDp)
-                ) {
-                    Media(
-                        viewModelFactory = scopedFactory,
-                        presentationStyle = MediaPresentationStyle.Default,
-                        behavior =
-                            MediaUiBehavior(
-                                carouselVisibility = MediaCarouselVisibility.WhenNotEmpty,
-                                isCarouselDismissible = false,
-                                isCarouselScrollingEnabled = false,
-                            ),
-                        onDismissed = {},
-                        modifier =
-                            Modifier.fillMaxWidth()
-                                .height(Media.DEFAULT_HEIGHT + topPadDp)
-                                .clip(cornerShape),
-                        location = Media.Location.STATUS_BAR_POPUP,
-                        expansion = { 1f },
-                        canShowMediaSettings = { false },
-                        cornerShape = cornerShape,
-                    )
-                }
-            }
-        } else {
+        key(
+            item.key,
+            mediaInstanceId,
+            extraTopPadPx,
+            extraStartPadPx,
+            extraEndPadPx,
+        ) {
             AndroidView(
-                modifier =
-                    Modifier.fillMaxWidth()
-                        .height(Media.DEFAULT_HEIGHT + topPadDp)
-                        .padding(top = topPadDp, start = startPadDp, end = endPadDp)
-                        .clip(cornerShape),
+                modifier = Modifier.fillMaxSize(),
                 factory = { _ ->
-                    val hostView = interactor.popupMediaHost.hostView
-                    (hostView.parent as? ViewGroup)?.removeView(hostView)
-                    hostView.apply {
-                        layoutParams =
+                    // Host's ComposeInitializer enforces that its container's parent either is
+                    // not a View or has id == android.R.id.content.
+                    val wrapper =
+                        FrameLayout(interactor.hostContext).apply {
+                            id = android.R.id.content
+                            clipChildren = false
+                            clipToPadding = false
+                        }
+                    val mediaView =
+                        interactor.host.createExpandedMediaView(
+                            interactor.hostContext,
+                            item.key.removePrefix("media:"),
+                            mediaInstanceId,
+                            outerCornerRadiusDp.value,
+                            extraTopPadPx,
+                            extraStartPadPx,
+                            extraEndPadPx,
+                        )
+                    if (mediaView != null) {
+                        (mediaView.parent as? ViewGroup)?.removeView(mediaView)
+                        wrapper.addView(
+                            mediaView,
                             FrameLayout.LayoutParams(
                                 FrameLayout.LayoutParams.MATCH_PARENT,
                                 FrameLayout.LayoutParams.MATCH_PARENT,
-                            )
+                            ),
+                        )
+                        wrapper.tag = mediaView
+                    }
+                    wrapper
+                },
+                onRelease = { wrapper ->
+                    val mediaView = wrapper.tag as? View
+                    wrapper.tag = null
+                    wrapper.removeAllViews()
+                    if (mediaView != null) {
+                        interactor.host.destroyExpandedMediaView(mediaView)
                     }
                 },
-                onReset = {},
             )
         }
     }
@@ -195,10 +171,10 @@ fun ExpandedNativeNotificationContent(
     key(item.key) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
+            factory = { _ ->
                 NativeNotificationHostFrameLayout(
-                    context = ctx,
-                    maxChildHeightPx = interactor.resolveMaxPromotedNotifHeightPx(ctx),
+                    context = interactor.hostContext,
+                    maxChildHeightPx = interactor.resolveMaxPromotedNotifHeightPx(),
                 ).apply {
                     clipChildren = false
                     clipToPadding = false
@@ -208,7 +184,7 @@ fun ExpandedNativeNotificationContent(
                 }
             },
             update = { host ->
-                host.maxChildHeightPx = interactor.resolveMaxPromotedNotifHeightPx(host.context)
+                host.maxChildHeightPx = interactor.resolveMaxPromotedNotifHeightPx()
                 host.allowChildTouches = isInteractive
                 if (host.paddingLeft != extraStartPadPx ||
                     host.paddingTop != extraTopPadPx ||
@@ -224,10 +200,9 @@ fun ExpandedNativeNotificationContent(
 }
 
 /**
- * Mirrors SystemUI's [com.android.systemui.statusbar.notification.row.NotificationContentView]
- * measurement contract (`MeasureSpec.AT_MOST(notificationMaxHeight)`) while intercepting upward
- * collapse swipes cleanly so dragging upward over an action button never triggers an unintended
- * button click.
+ * Mirrors SystemUI's NotificationContentView measurement contract
+ * (`MeasureSpec.AT_MOST(notificationMaxHeight)`) while intercepting upward collapse swipes
+ * cleanly so dragging upward over an action button never triggers an unintended button click.
  */
 private class NativeNotificationHostFrameLayout(
     context: Context,
@@ -239,7 +214,7 @@ private class NativeNotificationHostFrameLayout(
     private var downX = 0f
     private var downY = 0f
 
-    fun attachNotificationChild(targetView: android.view.View) {
+    fun attachNotificationChild(targetView: View) {
         if (childCount == 1 && getChildAt(0) === targetView) {
             return
         }

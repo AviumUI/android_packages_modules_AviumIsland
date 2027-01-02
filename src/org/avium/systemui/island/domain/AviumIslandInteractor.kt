@@ -16,12 +16,10 @@
 
 package org.avium.systemui.island.domain
 
-import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Person
-import android.app.StatusBarManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -49,61 +47,24 @@ import android.service.notification.StatusBarNotification
 import android.util.AttributeSet
 import android.util.Log
 import android.util.LruCache
-import android.view.Display
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.TextView
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.graphics.toArgb
 import com.android.internal.R as InternalR
-import com.android.internal.logging.InstanceId
 import com.android.internal.widget.NotificationRowIconView
 import com.android.internal.widget.NotificationRowIconView.ICON_TYPE_BRIDGED_ICON
 import com.android.internal.widget.NotificationRowIconView.ICON_TYPE_LAUNCHER_ICON
 import com.android.internal.widget.NotificationRowIconView.ICON_TYPE_SMALL_ICON
-import com.android.systemui.animation.ActivityTransitionAnimator
-import com.android.systemui.dagger.SysUISingleton
-import com.android.systemui.dagger.qualifiers.Application
-import com.android.systemui.dagger.qualifiers.Main
-import com.android.systemui.media.controls.domain.pipeline.MediaDataManager
-import com.android.systemui.media.controls.shared.model.MediaData
-import com.android.systemui.media.controls.ui.controller.MediaHierarchyManager
-import com.android.systemui.media.controls.ui.view.MediaHost
-import com.android.systemui.media.controls.ui.view.MediaHostState
-import com.android.systemui.media.dagger.MediaModule
-import com.android.systemui.media.remedia.data.repository.MediaRepository
-import com.android.systemui.media.remedia.shared.flag.MediaControlsInComposeFlag
-import com.android.systemui.media.remedia.ui.viewmodel.MediaViewModel
-import com.android.systemui.notifications.content.icon.AppIconProvider
-import com.android.systemui.notifications.content.icon.BridgedIconProvider
-import com.android.systemui.notifications.content.icon.NotificationIconStyleProvider
-import com.android.systemui.plugins.ActivityStarter
-import com.android.systemui.plugins.statusbar.StatusBarStateController
-import com.android.systemui.res.R as SysUiR
-import org.avium.systemui.island.R as IslandR
-import com.android.systemui.shade.domain.interactor.ShadeInteractor
-import com.android.systemui.shared.system.ActivityManagerWrapper
-import com.android.systemui.shared.system.TaskStackChangeListener
-import com.android.systemui.shared.system.TaskStackChangeListeners
-import com.android.systemui.statusbar.CommandQueue
-import com.android.systemui.statusbar.StatusBarState
-import com.android.systemui.statusbar.chips.screenrecord.domain.interactor.ScreenRecordChipInteractor
-import com.android.systemui.statusbar.chips.screenrecord.domain.model.ScreenRecordChipModel
-import com.android.systemui.statusbar.notification.collection.NotificationEntry
-import com.android.systemui.statusbar.notification.collection.notifcollection.CommonNotifCollection
-import com.android.systemui.statusbar.notification.collection.notifcollection.NotifCollectionListener
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.concurrent.Executors
-import javax.inject.Inject
-import javax.inject.Named
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
-import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -120,6 +81,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.avium.systemui.island.R as IslandR
 import org.avium.systemui.island.data.AviumIslandSettingsRepository
 import org.avium.systemui.island.model.IslandActionData
 import org.avium.systemui.island.model.IslandChipMode
@@ -131,40 +93,32 @@ import org.avium.systemui.island.model.IslandProgressData
 import org.avium.systemui.island.model.IslandSegmentData
 import org.avium.systemui.island.model.IslandTemplateStyle
 import org.avium.systemui.island.model.IslandUiState
+import org.avium.systemui.island.ui.window.AviumIslandStatusBarClearance
+import org.avium.systemui.plugin.island.AviumIslandHostBridge
+import org.avium.systemui.plugin.island.IslandHostListener
+import org.avium.systemui.plugin.island.IslandLaunchTransitionCallback
+import org.avium.systemui.plugin.island.IslandMediaSnapshot
+import org.avium.systemui.plugin.island.IslandScreenRecordSnapshot
 import org.json.JSONObject
 
 interface IslandLaunchTransitionHost {
-    fun createLaunchTransitionController(
+    fun createLaunchTransitionCallback(
         origin: IslandLaunchOrigin,
         onWillAnimate: (Boolean) -> Unit,
         onAnimationStart: () -> Unit,
         onAnimationFinishedOrCancelled: () -> Unit,
-    ): ActivityTransitionAnimator.Controller?
+    ): IslandLaunchTransitionCallback?
 
     fun forceEndLaunchMorph()
 }
 
-@SysUISingleton
-class AviumIslandInteractor
-@Inject
-constructor(
-    @Application private val context: Context,
-    @Application private val scope: CoroutineScope,
-    @Main private val mainHandler: Handler,
+class AviumIslandInteractor(
+    val host: AviumIslandHostBridge,
+    val hostContext: Context,
+    @Volatile private var pluginContext: Context,
+    private val scope: CoroutineScope,
+    private val mainHandler: Handler,
     private val settingsRepository: AviumIslandSettingsRepository,
-    private val notifCollection: CommonNotifCollection,
-    private val mediaDataManager: MediaDataManager,
-    private val mediaRepository: MediaRepository,
-    private val screenRecordChipInteractor: ScreenRecordChipInteractor,
-    private val shadeInteractor: ShadeInteractor,
-    private val statusBarStateController: StatusBarStateController,
-    private val commandQueue: CommandQueue,
-    private val activityStarter: ActivityStarter,
-    private val appIconProvider: AppIconProvider,
-    private val iconStyleProvider: NotificationIconStyleProvider,
-    private val bridgedIconProvider: BridgedIconProvider,
-    val mediaViewModelFactory: MediaViewModel.Factory,
-    @param:Named(MediaModule.POPUP) val popupMediaHost: MediaHost,
 ) {
     data class NativeNotifViewEntry(
         var view: View,
@@ -232,6 +186,7 @@ constructor(
     private var launchSafetyTimeoutJob: Job? = null
     @Volatile private var latestExpandedCardOrigin: IslandLaunchOrigin? = null
     private val topForegroundPkg = MutableStateFlow<String?>(null)
+    private val shadeExpansion = MutableStateFlow(0f)
     private val isKeyguardOrDozing = MutableStateFlow(false)
     private val isStatusBarHidden = MutableStateFlow(false)
     private val activeMediaLyric = MutableStateFlow<ActiveMediaLyric?>(null)
@@ -244,7 +199,7 @@ constructor(
     private val _audioSpectrumLevels = MutableStateFlow(FloatArray(6))
     val audioSpectrumLevels: StateFlow<FloatArray> = _audioSpectrumLevels.asStateFlow()
 
-    private var started = false
+    @Volatile private var started = false
     private var autoCollapseJob: Job? = null
     private var pendingSwitchExpandJob: Job? = null
     private var closingExpandedJob: Job? = null
@@ -252,7 +207,7 @@ constructor(
     private var lyricAutoReturnJob: Job? = null
     private var mediaProgressPollJob: Job? = null
 
-    private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
+    private val audioManager: AudioManager? = hostContext.getSystemService(AudioManager::class.java)
     private val vizThread =
         HandlerThread("AviumIslandAudioViz").apply {
             isDaemon = true
@@ -261,7 +216,6 @@ constructor(
     private val vizHandler = Handler(vizThread.looper)
     private val zeroSpectrum = FloatArray(6)
     private val appLabelCache = LruCache<String, String>(64)
-    private var topPackageFetchJob: Job? = null
     private var activeVisualizer: Visualizer? = null
     @Volatile private var activeBoundSessionId: Int = -1
     @Volatile private var candidateSessionIds: List<Int> = emptyList()
@@ -285,9 +239,9 @@ constructor(
                 vizHandler.post { updateCandidateSessionsOnVizThread(sessions) }
             }
         }
-    private val mediaDataByKey = LinkedHashMap<String, MediaData>()
+    private val mediaDataByKey = LinkedHashMap<String, IslandMediaSnapshot>()
     private var activeMediaKey: String? = null
-    private var activeMediaData: MediaData? = null
+    private var activeMediaData: IslandMediaSnapshot? = null
     private var activeMediaController: MediaController? = null
     private var activeMediaToken: MediaSession.Token? = null
     private var mediaPausedSinceElapsedMs: Long = 0L
@@ -299,7 +253,8 @@ constructor(
     private var cachedMediaArtMetaBitmap: Bitmap? = null
     private var cachedMediaArtBitmap: Bitmap? = null
     private var cachedMediaAccentColor: Int = 0xFFEADDFF.toInt()
-    private var mediaCardPrimaryColorByInstance: Map<InstanceId, Int> = emptyMap()
+    private var mediaCardPrimaryColorByInstance: Map<Int, Int> = emptyMap()
+    private var mediaCardPrimaryColorByPackage: Map<String, Int> = emptyMap()
     private var cachedMediaAppIconSource: Icon? = null
     private var cachedMediaAppIconDrawable: Drawable? = null
     private var cachedPlaybackState: PlaybackState? = null
@@ -340,164 +295,117 @@ constructor(
             }
         }
 
+    private inline fun runOnMainIfStarted(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (started) block()
+        } else {
+            mainHandler.post {
+                if (started) block()
+            }
+        }
+    }
+
+    private val hostListener =
+        object : IslandHostListener {
+            override fun onNotificationAdded(sbn: StatusBarNotification) {
+                runOnMainIfStarted { handleNotifSbnUpdated(sbn, isNew = true) }
+            }
+
+            override fun onNotificationUpdated(sbn: StatusBarNotification) {
+                runOnMainIfStarted {
+                    val isFirstPromotion = !knownNotifKeys.contains(sbn.key)
+                    handleNotifSbnUpdated(sbn, isNew = isFirstPromotion)
+                }
+            }
+
+            override fun onNotificationRemoved(key: String) {
+                runOnMainIfStarted { removeNotifEntry(key) }
+            }
+
+            override fun onMediaLoaded(
+                key: String,
+                oldKey: String?,
+                data: IslandMediaSnapshot,
+            ) {
+                runOnMainIfStarted { handleMediaLoaded(key, oldKey, data) }
+            }
+
+            override fun onMediaRemoved(key: String, userInitiated: Boolean) {
+                runOnMainIfStarted { handleMediaRemoved(key) }
+            }
+
+            override fun onMediaColorsChanged(
+                instanceIdToPrimaryArgb: Map<Int, Int>,
+                packageToPrimaryArgb: Map<String, Int>,
+            ) {
+                runOnMainIfStarted {
+                    handleMediaColorsUpdated(instanceIdToPrimaryArgb, packageToPrimaryArgb)
+                }
+            }
+
+            override fun onScreenRecordChanged(snapshot: IslandScreenRecordSnapshot) {
+                runOnMainIfStarted { handleScreenRecordUpdated(snapshot) }
+            }
+
+            override fun onShadeExpansionChanged(expansion: Float) {
+                if (!started) return
+                if (shadeExpansion.value != expansion) {
+                    shadeExpansion.value = expansion
+                    syncHeadsUpSuppressionState(shadeExp = expansion)
+                }
+            }
+
+            override fun onKeyguardOrDozingChanged(keyguardOrDozing: Boolean) {
+                runOnMainIfStarted {
+                    isKeyguardOrDozing.value = keyguardOrDozing
+                    syncHeadsUpSuppressionState(kgOrDoze = keyguardOrDozing)
+                }
+            }
+
+            override fun onStatusBarHiddenChanged(hidden: Boolean) {
+                runOnMainIfStarted { this@AviumIslandInteractor.onStatusBarHiddenChanged(hidden) }
+            }
+
+            override fun onForegroundPackageChanged(packageName: String?) {
+                runOnMainIfStarted {
+                    this@AviumIslandInteractor.onForegroundPackageChanged(packageName)
+                }
+            }
+
+            override fun onTerminalBoundsChanged(clockRightPx: Int, batteryLeftPx: Int) {
+                if (!started) return
+                AviumIslandStatusBarClearance.updateTerminalBounds(clockRightPx, batteryLeftPx)
+            }
+        }
+
+    fun updatePluginContext(updated: Context) {
+        pluginContext = updated
+    }
+
+    fun getExpandedMediaDefaultHeightDp(): Float = host.expandedMediaDefaultHeightDp
+
     fun start() {
         if (started) return
         started = true
 
-        if (!MediaControlsInComposeFlag.isEnabled) {
-            with(popupMediaHost) {
-                expansion = MediaHostState.EXPANDED
-                expandedMatchesParentHeight = true
-                showsOnlyActiveMedia = false
-                falsingProtectionNeeded = false
-                disableScrolling = true
-                init(MediaHierarchyManager.LOCATION_STATUS_BAR_POPUP)
-            }
+        // 1. Register host event listener & seed initial host state (cold boot & hot-reload)
+        host.registerListener(hostListener)
+        AviumIslandStatusBarClearance.updateTerminalBounds(host.clockRightPx, host.batteryLeftPx)
+        shadeExpansion.value = host.currentShadeExpansion
+        isKeyguardOrDozing.value = host.isKeyguardOrDozing
+        topForegroundPkg.value = host.topForegroundPackage
+        mediaCardPrimaryColorByInstance = host.mediaColorsByInstanceId
+        mediaCardPrimaryColorByPackage = host.mediaColorsByPackage
+        syncHeadsUpSuppressionState()
+
+        // Seed already-active notifications, media sessions, and screen record state
+        for (sbn in host.allActiveNotifications) {
+            handleNotifSbnUpdated(sbn, isNew = false)
         }
-
-        // 1. Track StatusBar / Keyguard / Doze state
-        updateKeyguardOrDozeState()
-        statusBarStateController.addCallback(
-            object : StatusBarStateController.StateListener {
-                override fun onStateChanged(newState: Int) {
-                    updateKeyguardOrDozeState()
-                }
-
-                override fun onDozingChanged(isDozing: Boolean) {
-                    updateKeyguardOrDozeState()
-                }
-            }
-        )
-
-        // 1b. Track system StatusBar window visibility independently (immersive / fullscreen apps)
-        commandQueue.addCallback(
-            object : CommandQueue.Callbacks {
-                override fun setWindowState(displayId: Int, window: Int, state: Int) {
-                    if (displayId != Display.DEFAULT_DISPLAY) return
-                    if (window != StatusBarManager.WINDOW_STATUS_BAR) return
-                    val hidden = state != StatusBarManager.WINDOW_STATE_SHOWING
-                    mainHandler.post { onStatusBarHiddenChanged(hidden) }
-                }
-            }
-        )
-
-        // 2. Track foreground app package (hide host app's own island when inside that app)
-        TaskStackChangeListeners.getInstance().registerTaskStackListener(
-            object : TaskStackChangeListener {
-                override fun onTaskMovedToFront(taskId: Int) {
-                    updateTopPackage()
-                }
-
-                override fun onTaskMovedToFront(taskInfo: ActivityManager.RunningTaskInfo) {
-                    val pkg = taskInfo.topActivity?.packageName
-                    if (!pkg.isNullOrBlank()) {
-                        onForegroundPackageChanged(pkg)
-                    } else {
-                        updateTopPackage()
-                    }
-                }
-
-                override fun onTaskStackChanged() {
-                    updateTopPackage()
-                }
-            }
-        )
-        updateTopPackage()
-
-        // 3. Observe Promoted & Call notifications directly in-process
-        notifCollection.addCollectionListener(
-            object : NotifCollectionListener {
-                override fun onEntryAdded(entry: NotificationEntry) {
-                    handleNotifEntryUpdated(entry, isNew = true)
-                }
-
-                override fun onEntryUpdated(entry: NotificationEntry) {
-                    val isFirstPromotion = !knownNotifKeys.contains(entry.key)
-                    handleNotifEntryUpdated(entry, isNew = isFirstPromotion)
-                }
-
-                override fun onEntryRemoved(entry: NotificationEntry, reason: Int) {
-                    removeNotifEntry(entry.key)
-                }
-
-                override fun onEntryCleanUp(entry: NotificationEntry) {
-                    removeNotifEntry(entry.key)
-                }
-            }
-        )
-
-        // Seed any already-active notifications at boot/restart
-        for (entry in notifCollection.allNotifs) {
-            handleNotifEntryUpdated(entry, isNew = false)
+        for (snap in host.currentMediaSnapshots) {
+            handleMediaLoaded(snap.key, null, snap)
         }
-
-        // 4. Observe MediaDataManager for Music on Island
-        mediaDataManager.addListener(
-            object : MediaDataManager.Listener {
-                override fun onMediaDataLoaded(
-                    key: String,
-                    oldKey: String?,
-                    data: MediaData,
-                    immediately: Boolean,
-                ) {
-                    mainHandler.post { handleMediaLoaded(key, oldKey, data) }
-                }
-
-                override fun onMediaDataRemoved(key: String, userInitiated: Boolean) {
-                    mainHandler.post { handleMediaRemoved(key) }
-                }
-            }
-        )
-
-        // 4b. Mirror AOSP MediaRepository's Material You (ThemeStyle.CONTENT) primaryFixed
-        // theme color so the island waveform color stays identical to the music card.
-        scope.launch {
-            snapshotFlow {
-                val colorMap = HashMap<InstanceId, Int>(mediaRepository.currentMedia.size * 2)
-                for (model in mediaRepository.currentMedia) {
-                    val primaryArgb = model.colorScheme?.primary?.toArgb()
-                    if (primaryArgb != null) {
-                        colorMap[model.instanceId] = primaryArgb
-                    }
-                }
-                colorMap as Map<InstanceId, Int>
-            }
-                .distinctUntilChanged()
-                .collect { colorMap ->
-                    mediaCardPrimaryColorByInstance = colorMap
-                    val key = activeMediaKey ?: return@collect
-                    val data = activeMediaData ?: return@collect
-                    val resolved = resolveMediaCardPrimaryColor(data) ?: return@collect
-                    cachedMediaAccentColor = resolved
-                    val existing = mediaItems.value[key] ?: return@collect
-                    if (existing.accentColorArgb != resolved) {
-                        mediaItems.value =
-                            mediaItems.value + (key to existing.copy(accentColorArgb = resolved))
-                    }
-                }
-        }
-
-        // 5. Observe ScreenRecord state
-        scope.launch {
-            screenRecordChipInteractor.screenRecordState.collect { model ->
-                val prevRec = screenRecordItem.value
-                val mapped = mapScreenRecordModel(model)
-                if (mapped == null && prevRec != null) {
-                    triggerDismissIfExpanded("sys:screen_record")
-                    removeFromMru("sys:screen_record")
-                    if (lyricCenterKey.value == "sys:screen_record") {
-                        cancelLyricAutoReturn()
-                        lyricCenterKey.value = null
-                    }
-                } else if (mapped != null && prevRec == null) {
-                    promoteToMruFront("sys:screen_record")
-                }
-                screenRecordItem.value = mapped
-                if (mapped != null && prevRec == null) {
-                    promoteNewActivityInLyricMode("sys:screen_record")
-                }
-            }
-        }
+        handleScreenRecordUpdated(host.currentScreenRecord)
 
         // 5b. React immediately when the Status Bar Lyrics main switch or per-app switches change
         scope.launch {
@@ -545,7 +453,7 @@ constructor(
                     screenRecordItem,
                 ) { notifs, media, rec -> Triple(notifs, media, rec) },
                 combine(
-                    shadeInteractor.anyExpansion,
+                    shadeExpansion,
                     isKeyguardOrDozing,
                     topForegroundPkg,
                     isStatusBarHidden,
@@ -749,8 +657,59 @@ constructor(
         }
     }
 
-    fun shouldSuppressHeadsUp(entry: NotificationEntry): Boolean {
-        return settingsRepository.shouldSuppressHeadsUp(entry.sbn)
+    fun stop() {
+        if (!started) return
+        started = false
+        runCatching { host.unregisterListener(hostListener) }
+        autoCollapseJob?.cancel()
+        autoCollapseJob = null
+        pendingSwitchExpandJob?.cancel()
+        pendingSwitchExpandJob = null
+        closingExpandedJob?.cancel()
+        closingExpandedJob = null
+        peekClockJob?.cancel()
+        peekClockJob = null
+        lyricAutoReturnJob?.cancel()
+        lyricAutoReturnJob = null
+        mediaProgressPollJob?.cancel()
+        mediaProgressPollJob = null
+        launchSafetyTimeoutJob?.cancel()
+        launchSafetyTimeoutJob = null
+        launchTransitionHost = null
+        unbindMediaController()
+        clearCachedMediaAssets()
+        mediaDataByKey.clear()
+        knownNotifKeys.clear()
+        monitoredMediaUid = -1
+        if (playbackCallbackRegistered) {
+            runCatching { audioManager?.unregisterAudioPlaybackCallback(audioPlaybackCallback) }
+            playbackCallbackRegistered = false
+        }
+        _audioSpectrumLevels.value = zeroSpectrum
+        val latch = CountDownLatch(1)
+        val posted =
+            runCatching {
+                vizHandler.post {
+                    try {
+                        releaseActiveVisualizerOnVizThread()
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }.getOrDefault(false)
+        if (posted) {
+            runCatching { latch.await(250L, TimeUnit.MILLISECONDS) }
+        }
+        runCatching { vizHandler.removeCallbacksAndMessages(null) }
+        runCatching { vizThread.quitSafely() }
+        nativeViewCache.evictAll()
+        appLabelCache.evictAll()
+        appIconAccentCache.evictAll()
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    fun shouldSuppressHeadsUp(sbn: StatusBarNotification): Boolean {
+        return settingsRepository.shouldSuppressHeadsUp(sbn)
     }
 
     fun expandIsland(autoCollapseMs: Long = 0L) {
@@ -1153,9 +1112,9 @@ constructor(
             origin ?: if (_uiState.value.isExpanded) latestExpandedCardOrigin else null
         try {
             if (pi.isActivity) {
-                val controller =
+                val callback =
                     resolvedOrigin?.let { orig ->
-                        launchTransitionHost?.createLaunchTransitionController(
+                        launchTransitionHost?.createLaunchTransitionCallback(
                             origin = orig,
                             onWillAnimate = { willAnimate ->
                                 if (!willAnimate) {
@@ -1174,7 +1133,7 @@ constructor(
                             },
                         )
                     }
-                if (controller != null) {
+                if (callback != null) {
                     autoCollapseJob?.cancel()
                     pendingSwitchExpandJob?.cancel()
                     launchSafetyTimeoutJob?.cancel()
@@ -1188,19 +1147,10 @@ constructor(
                                 launchTransitionState.value = null to false
                             }
                         }
-                    activityStarter.startPendingIntentMaybeDismissingKeyguard(
-                        /* intent = */ pi,
-                        /* dismissShade = */ false,
-                        /* intentSentUiThreadCallback = */ null,
-                        /* animationController = */ controller,
-                        /* fillInIntent = */ null,
-                        /* extraOptions = */ null,
-                        /* customMessage = */ null,
-                    )
-                    return true
+                    return host.startPendingIntentWithTransition(pi, callback)
                 }
                 collapseIsland()
-                activityStarter.postStartActivityDismissingKeyguard(pi)
+                host.postStartPendingIntent(pi)
                 return true
             } else {
                 collapseIsland()
@@ -1208,7 +1158,7 @@ constructor(
                     pendingIntentBackgroundActivityStartMode =
                         ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
                 }
-                pi.send(context, 0, null, null, null, null, opts.toBundle())
+                pi.send(hostContext, 0, null, null, null, null, opts.toBundle())
                 return true
             }
         } catch (t: Throwable) {
@@ -1220,7 +1170,7 @@ constructor(
                     pendingIntentBackgroundActivityStartMode =
                         ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
                 }
-                pi.send(context, 0, null, null, null, null, opts.toBundle())
+                pi.send(hostContext, 0, null, null, null, null, opts.toBundle())
                 true
             } catch (e: Throwable) {
                 Log.w(TAG, "Failed to launch island contentIntent", e)
@@ -1245,7 +1195,7 @@ constructor(
                 pendingIntentBackgroundActivityStartMode =
                     ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
             }
-            pi.send(context, 0, null, null, null, null, opts.toBundle())
+            pi.send(hostContext, 0, null, null, null, null, opts.toBundle())
             if (action.isDestructive || pi.isActivity) {
                 collapseIsland()
             }
@@ -1255,7 +1205,7 @@ constructor(
     }
 
     private fun syncHeadsUpSuppressionState(
-        shadeExp: Float = shadeInteractor.anyExpansion.value,
+        shadeExp: Float = shadeExpansion.value,
         kgOrDoze: Boolean = isKeyguardOrDozing.value,
         sbHidden: Boolean = isStatusBarHidden.value,
         fgPkg: String? = topForegroundPkg.value,
@@ -1294,31 +1244,10 @@ constructor(
         isExpanded.value = false
     }
 
-    private fun updateKeyguardOrDozeState() {
-        val state = statusBarStateController.state
-        val kgOrDoze = state != StatusBarState.SHADE || statusBarStateController.isDozing
-        isKeyguardOrDozing.value = kgOrDoze
-        syncHeadsUpSuppressionState(kgOrDoze = kgOrDoze)
-    }
-
     private fun isKeyStillAlive(key: String): Boolean {
         return notifItems.value.containsKey(key) ||
             mediaItems.value.values.any { it.key == key } ||
             screenRecordItem.value?.key == key
-    }
-
-    private fun updateTopPackage() {
-        topPackageFetchJob?.cancel()
-        topPackageFetchJob =
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val pkg =
-                    runCatching {
-                        ActivityManagerWrapper.getInstance().runningTask?.topActivity?.packageName
-                    }.getOrNull()
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                    onForegroundPackageChanged(pkg)
-                }
-            }
     }
 
     private fun onForegroundPackageChanged(pkg: String?) {
@@ -1356,30 +1285,30 @@ constructor(
         return false
     }
 
-    private fun handleNotifEntryUpdated(entry: NotificationEntry, isNew: Boolean) {
-        val sbn = entry.sbn
+    private fun handleNotifSbnUpdated(sbn: StatusBarNotification, isNew: Boolean) {
+        val key = sbn.key
         val n = sbn.notification
         if (n == null || !isEligibleIslandNotification(sbn, n)) {
-            if (knownNotifKeys.remove(entry.key)) {
-                val deferredEvict = triggerDismissIfExpanded(entry.key, evictCacheKey = entry.key)
-                notifItems.value = notifItems.value - entry.key
-                removeFromMru(entry.key)
-                if (lyricCenterKey.value == entry.key) {
+            if (knownNotifKeys.remove(key)) {
+                val deferredEvict = triggerDismissIfExpanded(key, evictCacheKey = key)
+                notifItems.value = notifItems.value - key
+                removeFromMru(key)
+                if (lyricCenterKey.value == key) {
                     cancelLyricAutoReturn()
                     lyricCenterKey.value = null
                 }
                 if (!deferredEvict) {
-                    nativeViewCache.remove(entry.key)
+                    nativeViewCache.remove(key)
                 }
             }
             return
         }
 
-        val wasKnown = !knownNotifKeys.add(entry.key)
-        val prevItem = notifItems.value[entry.key]
+        val wasKnown = !knownNotifKeys.add(key)
+        val prevItem = notifItems.value[key]
         val rev = ++notifRevisionCounter
         val mapped = mapNotificationToIslandItem(sbn, n, prevItem?.updatedAtElapsedMs, rev)
-        notifItems.value = notifItems.value + (entry.key to mapped)
+        notifItems.value = notifItems.value + (key to mapped)
 
         if (isNew || !wasKnown) {
             if (mapped.style == IslandTemplateStyle.SCREEN_RECORD) {
@@ -1390,10 +1319,10 @@ constructor(
                     sbn.packageName == topForegroundPkg.value &&
                     mapped.style != IslandTemplateStyle.SCREEN_RECORD
             if (hiddenInHost) {
-                promoteToMruFront(entry.key)
+                promoteToMruFront(key)
             } else {
                 transitionToNewFocusedItem(
-                    targetKey = entry.key,
+                    targetKey = key,
                     shouldAutoExpand = settingsRepository.isAutoExpandEnabled.value,
                     autoCollapseMs = 3400L,
                 )
@@ -1429,7 +1358,7 @@ constructor(
         revisionToken: Long,
     ): IslandItem {
         val pkgContext =
-            runCatching { sbn.getPackageContext(context) }.getOrNull()
+            runCatching { sbn.getPackageContext(hostContext) }.getOrNull()
                 ?: createPackageContextSafe(sbn.packageName)
         val appLabel = loadAppLabel(sbn.packageName, pkgContext)
         val ex = n.extras
@@ -1491,7 +1420,7 @@ constructor(
                     if (rej != null) {
                         actionList.add(
                             IslandActionData(
-                                title = context.getString(IslandR.string.avium_island_call_hang_up),
+                                title = pluginContext.getString(IslandR.string.avium_island_call_hang_up),
                                 icon = null,
                                 intent = rej,
                                 runnable = null,
@@ -1505,7 +1434,7 @@ constructor(
                     if (answerPi != null) {
                         actionList.add(
                             IslandActionData(
-                                title = context.getString(IslandR.string.avium_island_call_answer),
+                                title = pluginContext.getString(IslandR.string.avium_island_call_answer),
                                 icon = null,
                                 intent = answerPi,
                                 runnable = null,
@@ -1519,7 +1448,7 @@ constructor(
                 } else if (hangUpPi != null) {
                     actionList.add(
                         IslandActionData(
-                            title = context.getString(IslandR.string.avium_island_call_hang_up),
+                            title = pluginContext.getString(IslandR.string.avium_island_call_hang_up),
                             icon = null,
                             intent = hangUpPi,
                             runnable = null,
@@ -1766,21 +1695,7 @@ constructor(
         nativeViewCache.evictAll()
     }
 
-    fun resolveMaxPromotedNotifHeightPx(hostContext: Context): Int {
-        return runCatching {
-                hostContext.resources.getDimensionPixelSize(
-                    SysUiR.dimen.notification_max_height_for_promoted_ongoing
-                )
-            }
-            .getOrElse {
-                runCatching {
-                        hostContext.resources.getDimensionPixelSize(
-                            SysUiR.dimen.notification_max_height
-                        )
-                    }
-                    .getOrDefault((340f * hostContext.resources.displayMetrics.density).roundToInt())
-            }
-    }
+    fun resolveMaxPromotedNotifHeightPx(): Int = host.getNotifMaxHeightPx(true)
 
     /**
      * Inflates or updates in-place (via [RemoteViews.reapply]) the authentic Android 17 expanded
@@ -1789,14 +1704,14 @@ constructor(
      */
     fun obtainNativeExpandedView(
         item: IslandItem,
-        hostContext: Context,
+        hostContext: Context = this.hostContext,
         targetWidthPx: Int,
         extraTopPadPx: Int,
     ): NativeNotifViewEntry? {
         val sbn = item.sbn ?: return null
         val n = sbn.notification ?: return null
         val safeWidthPx = targetWidthPx.coerceAtLeast(160)
-        val maxNotifHeightPx = resolveMaxPromotedNotifHeightPx(hostContext)
+        val maxNotifHeightPx = resolveMaxPromotedNotifHeightPx()
         val curUiMode =
             hostContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
 
@@ -1912,7 +1827,7 @@ constructor(
     }
 
     /**
-     * Mirrors SystemUI's [com.android.systemui.statusbar.notification.row.wrapper.NotificationViewWrapper.onReinflated]:
+     * Mirrors SystemUI's NotificationViewWrapper.onReinflated:
      * extracts the background color from colorized notifications (such as Screen Recording's
      * `GM2_red_700` card) and clears the inner View background so the entire rounded island
      * container — including the top camera-cutout padding — paints seamlessly in that color.
@@ -1981,12 +1896,13 @@ constructor(
                 attrs: AttributeSet,
             ): View? {
                 if (name != NotificationRowIconView::class.java.name) return null
+                val helper = host.notifIconHelper
                 return NotificationRowIconView(viewContext, attrs).also { iconView ->
                     iconView.setIconProvider(
                         object : NotificationRowIconView.NotificationIconProvider {
                             override fun getIconType(): Int {
                                 var iconType =
-                                    if (iconStyleProvider.shouldShowAppIcon(sbn, viewContext)) {
+                                    if (helper.shouldShowAppIcon(sbn, viewContext)) {
                                         ICON_TYPE_LAUNCHER_ICON
                                     } else {
                                         ICON_TYPE_SMALL_ICON
@@ -2000,24 +1916,15 @@ constructor(
                             }
 
                             override fun getBridgedIcon(): Drawable? {
-                                val meta =
-                                    sbn.notification.bridgedNotificationMetadata ?: return null
-                                return bridgedIconProvider.getBridgedIcon(viewContext, meta)
+                                return helper.getBridgedIcon(sbn, viewContext)
                             }
 
                             override fun getLauncherIcon(transparent: Boolean): Drawable {
-                                if (isBridgedNotificationsEnabled && transparent) {
-                                    return appIconProvider.getOrFetchTransparentAppIcon(
-                                        packageName = sbn.packageName,
-                                        userHandle = viewContext.user,
-                                        instanceKey = "AVIUM_ISLAND",
-                                    )
-                                }
-                                return appIconProvider.getOrFetchAppIcon(
-                                    packageName = sbn.packageName,
-                                    userHandle = viewContext.user,
-                                    instanceKey = "AVIUM_ISLAND",
-                                )
+                                return helper.getLauncherIcon(
+                                    sbn.packageName,
+                                    viewContext,
+                                    isBridgedNotificationsEnabled && transparent,
+                                ) ?: ColorDrawable(Color.TRANSPARENT)
                             }
                         }
                     )
@@ -2191,7 +2098,24 @@ constructor(
 
     // ======================== MUSIC / MEDIA ON ISLAND ========================
 
-    private fun handleMediaLoaded(key: String, oldKey: String?, data: MediaData) {
+    private fun handleMediaColorsUpdated(
+        instanceIdToPrimaryArgb: Map<Int, Int>,
+        packageToPrimaryArgb: Map<String, Int>,
+    ) {
+        mediaCardPrimaryColorByInstance = instanceIdToPrimaryArgb
+        mediaCardPrimaryColorByPackage = packageToPrimaryArgb
+        val key = activeMediaKey ?: return
+        val data = activeMediaData ?: return
+        val resolved = resolveMediaCardPrimaryColor(data) ?: return
+        cachedMediaAccentColor = resolved
+        val existing = mediaItems.value[key] ?: return
+        if (existing.accentColorArgb != resolved) {
+            mediaItems.value =
+                mediaItems.value + (key to existing.copy(accentColorArgb = resolved))
+        }
+    }
+
+    private fun handleMediaLoaded(key: String, oldKey: String?, data: IslandMediaSnapshot) {
         var renamedFromExisting: IslandItem? = null
         if (oldKey != null && oldKey != key) {
             renamedFromExisting = mediaItems.value[oldKey]
@@ -2259,7 +2183,7 @@ constructor(
 
     private fun activateMediaSession(
         key: String,
-        data: MediaData,
+        data: IslandMediaSnapshot,
         promoteFocus: Boolean,
     ) {
         val playing = data.isPlaying == true
@@ -2363,7 +2287,7 @@ constructor(
         activeMediaToken = token
         if (token != null) {
             try {
-                val mc = MediaController(context, token)
+                val mc = MediaController(hostContext, token)
                 mc.registerCallback(mediaControllerCallback, mainHandler)
                 activeMediaController = mc
                 cachedPlaybackState = mc.playbackState
@@ -2619,7 +2543,7 @@ constructor(
         }
     }
 
-    private fun isPlaybackStatePlaying(pbState: PlaybackState?, data: MediaData?): Boolean {
+    private fun isPlaybackStatePlaying(pbState: PlaybackState?, data: IslandMediaSnapshot?): Boolean {
         return pbState?.let {
             it.state == PlaybackState.STATE_PLAYING ||
                 it.state == PlaybackState.STATE_BUFFERING
@@ -2656,18 +2580,14 @@ constructor(
         }.getOrDefault(false)
     }
 
-    private fun resolveMediaCardPrimaryColor(data: MediaData): Int? {
-        mediaCardPrimaryColorByInstance[data.instanceId]?.let { return it }
-        val models = mediaRepository.currentMedia
-        models.firstOrNull { it.instanceId == data.instanceId }?.colorScheme?.primary?.toArgb()?.let {
-            return it
-        }
-        return models.firstOrNull { it.packageName == data.packageName }?.colorScheme?.primary?.toArgb()
+    private fun resolveMediaCardPrimaryColor(data: IslandMediaSnapshot): Int? {
+        return mediaCardPrimaryColorByInstance[data.instanceId]
+            ?: mediaCardPrimaryColorByPackage[data.packageName]
     }
 
     private fun defaultMediaPrimaryFixedColor(): Int {
         return runCatching {
-            context.getColor(InternalR.color.system_accent1_100)
+            hostContext.getColor(InternalR.color.system_accent1_100)
         }.getOrDefault(0xFFEADDFF.toInt())
     }
 
@@ -2786,14 +2706,14 @@ constructor(
             parsedLyric?.songName
                 ?: metaTitle
                 ?: data.song?.toString()?.takeIf { it.isNotBlank() }
-                ?: data.app
-                ?: context.getString(IslandR.string.avium_island_now_playing)
+                ?: data.appName
+                ?: pluginContext.getString(IslandR.string.avium_island_now_playing)
         cachedMediaSongTitle = songTitle
         val artistName =
             parsedLyric?.artist
                 ?: metaArtist
                 ?: data.artist?.toString()?.takeIf { it.isNotBlank() }
-                ?: data.app
+                ?: data.appName
 
         val lyricEnabled = settingsRepository.isLyricEnabledForPackage(data.packageName)
         val wasTimedLrc = cachedIsTimedLrc
@@ -2861,14 +2781,13 @@ constructor(
             }
 
         val actions = ArrayList<IslandActionData>(3)
-        val sem = data.semanticActions
-        if (sem != null) {
-            sem.prevOrCustom?.let { a ->
+        if (data.hasSemanticActions) {
+            data.prevAction?.let { a ->
                 actions.add(
                     IslandActionData(
-                        title = a.contentDescription?.toString() ?: context.getString(SysUiR.string.controls_media_button_prev),
+                        title = a.contentDescription?.toString() ?: host.mediaPrevLabel,
                         icon = a.icon?.constantState?.newDrawable()?.mutate() ?: a.icon,
-                        intent = null,
+                        intent = a.intent,
                         runnable = a.action ?: Runnable { mc?.transportControls?.skipToPrevious() },
                         isPrimary = false,
                         isDestructive = false,
@@ -2877,12 +2796,14 @@ constructor(
                     )
                 )
             }
-            sem.playOrPause?.let { a ->
+            data.playPauseAction?.let { a ->
                 actions.add(
                     IslandActionData(
-                        title = a.contentDescription?.toString() ?: context.getString(if (playing) SysUiR.string.controls_media_button_pause else SysUiR.string.controls_media_button_play),
+                        title =
+                            a.contentDescription?.toString()
+                                ?: (if (playing) host.mediaPauseLabel else host.mediaPlayLabel),
                         icon = a.icon?.constantState?.newDrawable()?.mutate() ?: a.icon,
-                        intent = null,
+                        intent = a.intent,
                         runnable =
                             a.action
                                 ?: Runnable {
@@ -2896,12 +2817,12 @@ constructor(
                     )
                 )
             }
-            sem.nextOrCustom?.let { a ->
+            data.nextAction?.let { a ->
                 actions.add(
                     IslandActionData(
-                        title = a.contentDescription?.toString() ?: context.getString(SysUiR.string.controls_media_button_next),
+                        title = a.contentDescription?.toString() ?: host.mediaNextLabel,
                         icon = a.icon?.constantState?.newDrawable()?.mutate() ?: a.icon,
-                        intent = null,
+                        intent = a.intent,
                         runnable = a.action ?: Runnable { mc?.transportControls?.skipToNext() },
                         isPrimary = false,
                         isDestructive = false,
@@ -2911,13 +2832,13 @@ constructor(
                 )
             }
         } else {
-            for (na in data.actions.take(3)) {
+            for (na in data.fallbackActions.take(3)) {
                 actions.add(
                     IslandActionData(
                         title = na.contentDescription?.toString() ?: "",
                         icon = na.icon,
-                        intent = na.actionIntent,
-                        runnable = null,
+                        intent = na.intent,
+                        runnable = na.action,
                         isPrimary = false,
                         isDestructive = false,
                         isPositiveAnswer = false,
@@ -2934,10 +2855,10 @@ constructor(
                 priority = if (playing) 72 else 45,
                 style = IslandTemplateStyle.MEDIA,
                 accentColorArgb = accent,
-                appName = data.app ?: cachedMediaAppLabel ?: loadAppLabel(data.packageName).also { cachedMediaAppLabel = it },
+                appName = data.appName ?: cachedMediaAppLabel ?: loadAppLabel(data.packageName).also { cachedMediaAppLabel = it },
                 title = songTitle,
                 subtitle = artistName,
-                subText = data.device?.name?.toString(),
+                subText = null,
                 smallIcon = appIconDrawable,
                 largeBitmap = artBitmap,
                 verificationText = null,
@@ -2947,7 +2868,7 @@ constructor(
                 isPlaying = playing,
                 mediaPositionMs = posMs,
                 mediaDurationMs = durationMs,
-                deviceName = data.device?.name?.toString(),
+                deviceName = null,
                 onSeekToMs =
                     if (mc != null && durationMs > 0L) { targetMs ->
                         onUserInteractedInsideExpanded()
@@ -2962,20 +2883,38 @@ constructor(
         mediaItems.value = mediaItems.value + (key to mediaItem)
     }
 
-    private fun mapScreenRecordModel(model: ScreenRecordChipModel): IslandItem? {
-        return when (model) {
-            is ScreenRecordChipModel.DoingNothing -> null
-            is ScreenRecordChipModel.Starting -> {
-                val secs = max(1L, (model.millisUntilStarted + 500L) / 1000L)
+    private fun handleScreenRecordUpdated(snapshot: IslandScreenRecordSnapshot) {
+        val prevRec = screenRecordItem.value
+        val mapped = mapScreenRecordSnapshot(snapshot)
+        if (mapped == null && prevRec != null) {
+            triggerDismissIfExpanded("sys:screen_record")
+            removeFromMru("sys:screen_record")
+            if (lyricCenterKey.value == "sys:screen_record") {
+                cancelLyricAutoReturn()
+                lyricCenterKey.value = null
+            }
+        } else if (mapped != null && prevRec == null) {
+            promoteToMruFront("sys:screen_record")
+        }
+        screenRecordItem.value = mapped
+        if (mapped != null && prevRec == null) {
+            promoteNewActivityInLyricMode("sys:screen_record")
+        }
+    }
+
+    private fun mapScreenRecordSnapshot(snapshot: IslandScreenRecordSnapshot): IslandItem? {
+        return when (snapshot.state) {
+            IslandScreenRecordSnapshot.STATE_STARTING -> {
+                val secs = max(1L, (snapshot.millisUntilStarted + 500L) / 1000L)
                 IslandItem(
                     key = "sys:screen_record",
                     packageName = "com.android.systemui",
                     priority = 96,
                     style = IslandTemplateStyle.SCREEN_RECORD,
                     accentColorArgb = 0xFFFF453A.toInt(),
-                    appName = context.getString(SysUiR.string.screenrecord_title),
-                    title = context.getString(IslandR.string.avium_island_screenrecord_starting_title),
-                    subtitle = context.getString(IslandR.string.avium_island_screenrecord_countdown, secs),
+                    appName = snapshot.title ?: pluginContext.getString(IslandR.string.avium_island_screenrecord_starting_title),
+                    title = pluginContext.getString(IslandR.string.avium_island_screenrecord_starting_title),
+                    subtitle = pluginContext.getString(IslandR.string.avium_island_screenrecord_countdown, secs),
                     subText = null,
                     smallIcon = null,
                     largeBitmap = null,
@@ -2986,7 +2925,7 @@ constructor(
                 )
             }
 
-            is ScreenRecordChipModel.Recording -> {
+            IslandScreenRecordSnapshot.STATE_RECORDING -> {
                 val prev = screenRecordItem.value
                 val startElapsed =
                     if (prev?.style == IslandTemplateStyle.SCREEN_RECORD && prev.chronometerBaseElapsedMs > 0L) {
@@ -2994,15 +2933,16 @@ constructor(
                     } else {
                         SystemClock.elapsedRealtime()
                     }
+                val titleText = snapshot.ongoingText ?: snapshot.title ?: ""
                 IslandItem(
                     key = "sys:screen_record",
-                    packageName = model.hostPackage ?: "com.android.systemui",
+                    packageName = snapshot.hostPackage ?: "com.android.systemui",
                     priority = 96,
                     style = IslandTemplateStyle.SCREEN_RECORD,
                     accentColorArgb = 0xFFFF453A.toInt(),
-                    appName = context.getString(SysUiR.string.screenrecord_title),
-                    title = context.getString(SysUiR.string.screenrecord_ongoing_screen_only),
-                    subtitle = context.getString(IslandR.string.avium_island_screenrecord_stop_hint),
+                    appName = snapshot.title ?: titleText,
+                    title = titleText,
+                    subtitle = pluginContext.getString(IslandR.string.avium_island_screenrecord_stop_hint),
                     subText = null,
                     smallIcon = null,
                     largeBitmap = null,
@@ -3014,6 +2954,8 @@ constructor(
                     updatedAtElapsedMs = startElapsed,
                 )
             }
+
+            else -> null
         }
     }
 
@@ -3052,7 +2994,7 @@ constructor(
 
     private fun resolvePackageUidSafe(pkg: String): Int {
         return try {
-            context.packageManager.getPackageUid(pkg, PackageManager.PackageInfoFlags.of(0))
+            hostContext.packageManager.getPackageUid(pkg, PackageManager.PackageInfoFlags.of(0))
         } catch (_: Throwable) {
             -1
         }
@@ -3372,9 +3314,9 @@ constructor(
 
     private fun createPackageContextSafe(pkg: String): Context {
         return try {
-            context.createPackageContext(pkg, 0)
+            hostContext.createPackageContext(pkg, 0)
         } catch (_: Throwable) {
-            context
+            hostContext
         }
     }
 
@@ -3404,7 +3346,7 @@ constructor(
         return runCatching { Bitmap.createScaledBitmap(bmp, bw, bh, true) }.getOrDefault(bmp)
     }
 
-    private fun loadAppLabel(pkg: String, pkgContext: Context = context): String {
+    private fun loadAppLabel(pkg: String, pkgContext: Context = hostContext): String {
         val cacheKey = "${pkgContext.userId}:$pkg"
         appLabelCache.get(cacheKey)?.let { return it }
         val resolved =
@@ -3468,7 +3410,7 @@ constructor(
         appIconAccentCache.get(packageName)?.let { return it }
         val resolved =
             try {
-                val drawable = context.packageManager.getApplicationIcon(packageName)
+                val drawable = hostContext.packageManager.getApplicationIcon(packageName)
                 val size = 48
                 val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
                 try {

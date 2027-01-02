@@ -21,26 +21,19 @@ import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
+import android.os.Looper
 import android.os.UserHandle
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
-import com.android.systemui.dagger.SysUISingleton
-import com.android.systemui.dagger.qualifiers.Application
-import com.android.systemui.dagger.qualifiers.Main
-import javax.inject.Inject
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 
-@SysUISingleton
-class AviumIslandSettingsRepository
-@Inject
-constructor(
-    @Application private val context: Context,
-    @Main private val mainHandler: Handler,
+class AviumIslandSettingsRepository(
+    private val context: Context,
+    @Suppress("UNUSED_PARAMETER") scope: CoroutineScope,
+    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
 ) {
     private val _isEnabled = MutableStateFlow(readInt(KEY_ENABLED, 1) == 1)
     val isEnabled: StateFlow<Boolean> = _isEnabled.asStateFlow()
@@ -48,12 +41,13 @@ constructor(
     private val _isDisplayEligible = MutableStateFlow(true)
     val isDisplayEligible: StateFlow<Boolean> = _isDisplayEligible.asStateFlow()
 
-    val isEffectivelyEnabled: Flow<Boolean> =
-        combine(_isEnabled, _isDisplayEligible) { enabled, eligible -> enabled && eligible }
-            .distinctUntilChanged()
+    private val _isEffectivelyEnabled =
+        MutableStateFlow(_isEnabled.value && _isDisplayEligible.value)
+    val isEffectivelyEnabled: StateFlow<Boolean> = _isEffectivelyEnabled.asStateFlow()
 
     fun updateDisplayEligibility(eligible: Boolean) {
         _isDisplayEligible.value = eligible
+        _isEffectivelyEnabled.value = _isEnabled.value && eligible
     }
 
     private val _isMusicEnabled = MutableStateFlow(readInt(KEY_MUSIC_ENABLED, 1) == 1)
@@ -79,6 +73,7 @@ constructor(
 
     @Volatile private var runtimeSuppressedBySystem: Boolean = false
     @Volatile private var runtimeTopForegroundPackage: String? = null
+    @Volatile private var observerRegistered: Boolean = false
 
     fun updateRuntimeVisibility(
         isSuppressedBySystem: Boolean,
@@ -89,7 +84,7 @@ constructor(
     }
 
     fun shouldSuppressHeadsUp(sbn: StatusBarNotification): Boolean {
-        if (!_isEnabled.value || !_isDisplayEligible.value) return false
+        if (!_isEffectivelyEnabled.value) return false
         if (runtimeSuppressedBySystem) return false
         val n = sbn.notification ?: return false
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return false
@@ -130,10 +125,19 @@ constructor(
                 UserHandle.USER_ALL,
             )
         }
+        observerRegistered = true
+    }
+
+    fun stop() {
+        if (!observerRegistered) return
+        observerRegistered = false
+        runCatching { context.contentResolver.unregisterContentObserver(observer) }
     }
 
     fun refresh() {
-        _isEnabled.value = readInt(KEY_ENABLED, 1) == 1
+        val enabled = readInt(KEY_ENABLED, 1) == 1
+        _isEnabled.value = enabled
+        _isEffectivelyEnabled.value = enabled && _isDisplayEligible.value
         _isMusicEnabled.value = readInt(KEY_MUSIC_ENABLED, 1) == 1
         _isLyricEnabled.value = readInt(KEY_LYRIC_ENABLED, 1) == 1
         _disabledLyricPackages.value = readStringSet(KEY_LYRIC_DISABLED_PACKAGES)

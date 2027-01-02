@@ -22,7 +22,6 @@ import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.service.notification.StatusBarNotification
 import android.view.Surface
-import com.android.internal.logging.InstanceId
 
 enum class IslandEligibility {
     CUSTOM_ISLAND,
@@ -197,7 +196,7 @@ data class IslandItem(
     val progressData: IslandProgressData? = null,
     val metrics: List<IslandMetricData> = emptyList(),
     // Media playback specific
-    val mediaInstanceId: InstanceId? = null,
+    val mediaInstanceId: Int? = null,
     val isPlaying: Boolean = false,
     val mediaPositionMs: Long = 0L,
     val mediaDurationMs: Long = 0L,
